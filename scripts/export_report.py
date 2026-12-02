@@ -11,7 +11,7 @@ import re
 import zipfile
 from xml.etree import ElementTree as ET
 
-VERSION = "2026-12-02-e1-e2"
+VERSION = "2026-12-02-e2-github-only"
 CRITERIA = {
     "C1": "Problem fit and business value (core)",
     "C2": "GAIK component use (core)",
@@ -22,6 +22,7 @@ CRITERIA = {
     "C7": "Responsible AI",
 }
 RESULTS = {"pass", "fail", "unresolved"}
+SOURCE_LABELS = {"github": "GitHub", "local": "Local folder", "google_drive": "Google Drive", "sharepoint": "SharePoint"}
 
 
 def require(condition, message):
@@ -37,6 +38,8 @@ def text(value, label):
 
 
 def e2_result(entry, mode):
+    if entry.get("source_type", "github") in {"local", "google_drive", "sharepoint"}:
+        return "not_applicable"
     if entry.get("repository_accessible") is not True:
         return "unresolved"
     if mode == "production" and entry.get("metadata_verified") is not True:
@@ -98,10 +101,11 @@ def prepare(assessment, metadata, metadata_dir):
     require(isinstance(assessment, dict) and set(assessment) == {"rubric_version", "submissions"}, "Invalid assessment root")
     require(assessment["rubric_version"] == VERSION, "Wrong rubric version")
     require(metadata.get("mode") in {"production", "rehearsal"}, "Metadata mode must be production or rehearsal")
-    require(metadata.get("timezone") == "Europe/Helsinki" and metadata.get("target_date") == "2026-12-03", "Wrong event date/timezone")
     mode = metadata["mode"]
     entries = metadata.get("submissions")
     require(isinstance(entries, list) and bool(entries), "No metadata submissions")
+    if any(e.get("source_type", "github") == "github" for e in entries):
+        require(metadata.get("timezone") == "Europe/Helsinki" and metadata.get("target_date") == "2026-12-03", "Wrong GitHub eligibility date/timezone")
     ids = [e.get("submission_id") for e in entries]
     require(all(isinstance(x, str) and x for x in ids) and len(ids) == len(set(ids)), "Invalid/duplicate metadata IDs")
     supplied = assessment["submissions"]
@@ -115,6 +119,16 @@ def prepare(assessment, metadata, metadata_dir):
     for meta in entries:
         sid = meta["submission_id"]
         s = by_id[sid]
+        source_type = meta.get("source_type", "github")
+        require(source_type in {"github", "local", "google_drive", "sharepoint"}, f"{sid}: unknown source_type")
+        require(type(meta.get("inventory_complete", True)) is bool, f"{sid}: inventory_complete must be boolean")
+        provenance = {"source_type": source_type,
+                      "source_location": meta.get("source_location") or meta.get("repository_url", ""),
+                      "source_version": meta.get("source_version", ""),
+                      "retrieved_at": meta.get("retrieved_at", ""),
+                      "inventory_complete": meta.get("inventory_complete", True)}
+        for field in ["source_location", "source_version", "retrieved_at"]:
+            text(provenance[field] or "Not provided", f"{sid}.{field}")
         require(set(s) == keys, f"{sid}: unexpected/missing fields")
         for key in ["project_name", "project_summary", "strength", "limitations"]:
             text(s[key], f"{sid}.{key}")
@@ -127,7 +141,8 @@ def prepare(assessment, metadata, metadata_dir):
         for check in ["E1", "E2"]:
             item = eligibility[check]
             require(isinstance(item, dict) and set(item) == {"result", "reason", "evidence"}, f"{sid}.{check}: invalid")
-            require(item["result"] in RESULTS, f"{sid}.{check}: unknown result")
+            allowed = RESULTS | {"not_applicable"} if check == "E2" else RESULTS
+            require(item["result"] in allowed, f"{sid}.{check}: unknown result")
             text(item["reason"], f"{sid}.{check}")
             validate_evidence(item["evidence"], root, f"{sid}.{check}")
         require(eligibility["E2"]["result"] == e2_result(meta, mode), f"{sid}: E2 conflicts with trusted metadata")
@@ -135,7 +150,9 @@ def prepare(assessment, metadata, metadata_dir):
         require(isinstance(conf, dict) and set(conf) == {"level", "reason"}, f"{sid}: invalid confidence")
         require(conf["level"] in {"high", "medium", "low"}, f"{sid}: unknown confidence")
         text(conf["reason"], f"{sid}.confidence")
-        eligible = all(eligibility[e]["result"] == "pass" for e in ["E1", "E2"])
+        if not provenance["inventory_complete"]:
+            require(conf["level"] == "low", f"{sid}: incomplete collection requires low confidence and human review")
+        eligible = eligibility["E1"]["result"] == "pass" and eligibility["E2"]["result"] in {"pass", "not_applicable"}
         scores = s["scores"]
         if eligible:
             require(isinstance(scores, dict) and set(scores) == set(CRITERIA), f"{sid}: all C1–C7 scores required")
@@ -149,8 +166,11 @@ def prepare(assessment, metadata, metadata_dir):
             require(scores is None, f"{sid}: ineligible/unresolved submissions must not be scored")
             numbers = None
         outcome = decision([eligibility[e]["result"] for e in ["E1", "E2"]], numbers, conf["level"])
-        records.append({**s, "repository_url": meta.get("repository_url", ""), "commit_sha": meta.get("commit_sha", ""),
-                        "commit_at": meta.get("project_specific_commit_at", ""), "e2_basis": "Simulated metadata" if mode == "rehearsal" else "Verified repository metadata",
+        basis = (f"Not applicable ({SOURCE_LABELS[source_type]} submission)" if source_type != "github" else
+                 "Simulated metadata" if mode == "rehearsal" else
+                 "Verified Git metadata" if e2_result(meta, mode) != "unresolved" else "Unverified or unavailable Git evidence")
+        records.append({**s, **provenance, "repository_url": meta.get("repository_url", ""), "commit_sha": meta.get("commit_sha", ""),
+                        "commit_at": meta.get("project_specific_commit_at", ""), "e2_basis": basis,
                         "total": sum(numbers) if numbers is not None else None, "decision": outcome, "rank": None,
                         "inventory": sorted(str(p.relative_to(root)).replace("\\", "/") for p in root.rglob("*") if p.is_file())})
     shortlisted = sorted((s for s in records if s["decision"] == "Shortlist"), key=lambda s: (-s["total"], -s["scores"]["C2"]["score"], -s["scores"]["C1"]["score"], -s["scores"]["C3"]["score"]))
@@ -165,23 +185,37 @@ def prepare(assessment, metadata, metadata_dir):
     return {"rubric_version": VERSION, "mode": mode, "scope": "Static package review only; submissions not executed", "submissions": records}
 
 
+def eligibility_display(submission, check):
+    result = submission["eligibility"][check]["result"]
+    if check == "E2" and result == "not_applicable":
+        return f'Not applicable ({SOURCE_LABELS[submission["source_type"]]})'
+    return result
+
+
 def report_sheets(prepared):
     summary = [["ID", "Project", "E1", "E2", *CRITERIA, "Total / 35", "Decision", "Rank", "Confidence"]]
     details = [["Submission", "Field", "Assessment"]]
     evidence = [["ID", "Criterion", "Result / score", "Reason", "Evidence"]]
     for s in prepared["submissions"]:
         values = [s["scores"][c]["score"] if s["scores"] else None for c in CRITERIA]
-        summary.append([s["submission_id"], s["project_name"], *(s["eligibility"][e]["result"] for e in ["E1", "E2"]), *values, s["total"], s["decision"], s["rank"], s["confidence"]["level"]])
+        summary.append([s["submission_id"], s["project_name"], *(eligibility_display(s,e) for e in ["E1", "E2"]), *values, s["total"], s["decision"], s["rank"], s["confidence"]["level"]])
         for field, value in [("Project summary", s["project_summary"]), ("Strongest contribution", s["strength"]),
                              ("Consequential limitations", s["limitations"]), ("Confidence reason", s["confidence"]["reason"]),
-                             ("Review notes", s["review_notes"]), ("Repository / commit", f'{s["repository_url"]}\n{s["commit_sha"]}'),
+                             ("Review notes", s["review_notes"]), ("Source type", s.get("source_type", "github")),
+                             ("Source location", s.get("source_location") or s["repository_url"] or "Not provided"),
+                             ("Source version", s.get("source_version") or s["commit_sha"] or "Not provided"),
+                             ("Retrieved at", s.get("retrieved_at") or "Not recorded"),
+                             ("Collection complete", "Yes" if s.get("inventory_complete", True) else "No; human review required"),
+                             ("Repository / commit", f'{s["repository_url"]}\n{s["commit_sha"]}'.strip() or "Not provided"),
                              ("E2 basis", s["e2_basis"])]:
             details.append([s["submission_id"]+": "+s["project_name"], field, value or "None"])
         for c, item in [*s["eligibility"].items(), *((s["scores"] or {}).items())]:
             refs = "; ".join(f'{e["path"]}: {e["location"]}' for e in item["evidence"])
-            evidence.append([s["submission_id"], c, item.get("result", item.get("score")), item["reason"], refs])
-    rubric = [["Rule", "Meaning"], ["Version", VERSION], ["Scope", prepared["scope"]], ["E2", "3 December 2026, Europe/Helsinki; simulated metadata in rehearsal"],
-              ["Eligibility", "E1–E2 only. Fail: not shortlisted. Unresolved: human review. No E3."], ["Confidence", "Low confidence always means human review, whatever scores."],
+            result = eligibility_display(s,c) if c in {"E1", "E2"} else item["score"]
+            reason = f'{SOURCE_LABELS[s["source_type"]]} submission; E2 does not apply. {item["reason"]}' if c == "E2" and item["result"] == "not_applicable" else item["reason"]
+            evidence.append([s["submission_id"], c, result, reason, refs])
+    rubric = [["Rule", "Meaning"], ["Version", VERSION], ["Scope", prepared["scope"]], ["E2", "GitHub only: 3 December 2026, Europe/Helsinki. Other sources: Not applicable, with source named."],
+              ["Eligibility", "E1 passes for all sources; E2 passes for GitHub or is not applicable for other sources. Fail: not shortlisted. Unresolved: human review. No E3."], ["Confidence", "Low confidence always means human review, whatever scores."],
               ["No fatal weakness", "Any zero prevents shortlisting or borderline status."], ["Core", "C1, C2 and C3 each at least 3."], ["Breadth", "At least five of seven criteria at least 3."],
               ["Borderline", "Eligible, no zeros, fails core/breadth, and any criterion is 5."], ["Ranking", "Shortlisted only: total, C2, C1, C3 descending; exact ties share rank."],
               ["Unassessed", "Blank scores and totals mean not assessed, never a zero score."], ["Snapshot", "Static report; change assessment JSON and regenerate to revise."],

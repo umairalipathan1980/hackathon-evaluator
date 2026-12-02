@@ -1,6 +1,6 @@
 # GAIK Hackathon Round 1 Evaluator
 
-A Claude skill for assessing hackathon submissions from repository content and producing one Excel assessment workbook for the human jury.
+A Claude skill for assessing hackathon project submissions and producing one Excel assessment workbook for the human jury.
 
 It supports directly coded, wizard-generated, skill-based and prompt-based solutions. English and Finnish submissions use the same rubric; the report is written in English.
 
@@ -14,11 +14,11 @@ The approved rubric uses **E1 and E2 only**. There is no originality eligibility
 
 ## Requirements
 
-- A Claude environment that can load the skill and read the supplied repository content or snapshots.
-- Organizer-provided repository information and independently verified commit metadata for eligibility checks.
+- A Claude environment that can load the skill and read the supplied project files or snapshots.
+- Organizer-provided submission links/paths; independently verified repository and commit metadata for GitHub submissions only.
 - Python 3.9 or later to generate the workbook. The report exporter uses only Python's standard library; it requires no GAIK installation or provider API keys.
 
-The Claude host needs its own normal authentication. Read-only GitHub access is needed when inspecting repositories directly.
+The Claude host needs its own normal authentication. Remote sources need an authorized connector with suitable read/list/download capabilities. This package does not include Google Drive, SharePoint or GitHub authentication clients. A downloaded or synced local folder is an alternative when a connector is unavailable.
 
 ## Installation
 
@@ -30,9 +30,22 @@ Run the evaluation from a clean workspace outside the submitted repositories. Do
 
 ## Prepare the inputs
 
-Supply the repository list and frozen commits or matching snapshots. Prepare an organizer-owned `trusted-metadata.json` as described in [the input and output contract](references/output-format.md).
+The normal input is a **list of project links or local paths**, optionally with project/group names. You can mix sources in the same assessment:
 
-For production assessments, verify repository access and commit metadata independently. Participant statements and archive modification dates do not establish eligibility. The approved E2 date is **3 December 2026**, interpreted in **Europe/Helsinki** time.
+| Source | What to provide |
+|---|---|
+| GitHub | A repository URL, optionally with the commit, tag or branch to review |
+| Local drive | An absolute project folder or archive path |
+| Google Drive | A shared project-folder link or a downloaded/synced folder path |
+| SharePoint | A project-folder link or a downloaded/synced folder path |
+
+A parent folder may contain several projects. Identify project boundaries when they are not clear. The agent reads accessible sources and prepares separate review snapshots and organizer-owned `trusted-metadata.json`; you do not need to write JSON yourself. See [source intake](references/source-intake.md) and [the input and output contract](references/output-format.md).
+
+For **GitHub submissions only**, verify repository access and commit metadata independently. Participant statements and archive modification dates do not establish E2. The approved GitHub E2 date is **3 December 2026**, interpreted in **Europe/Helsinki** time.
+
+**E2 does not apply to Google Drive, local folders/archives or SharePoint.** Their E2 report entry says `Not applicable (Google Drive)`, `Not applicable (Local folder)` or `Not applicable (SharePoint)`. They need no Git history or date verification and are scored normally when E1 passes. Low confidence or inaccessible material can still require human review.
+
+Source classification follows the actual submission location supplied by the organizer. A GitHub submission remains GitHub when its files are downloaded into a local review cache.
 
 Keep organizer reference assessments and answer keys outside the evaluator's workspace. Missing or unverifiable material must be reported rather than guessed.
 
@@ -40,7 +53,7 @@ Keep organizer reference assessments and answer keys outside the evaluator's wor
 
 Suggested request:
 
-> Use gaik-hackathon-round1-evaluator to assess the supplied submissions using the organizer metadata. Review their content only and do not execute anything from a submission. Produce the assessment JSON and one English Excel workbook using the approved rubric.
+> Use gaik-hackathon-round1-evaluator to assess the projects at these links and local paths. Collect the accessible project files, prepare the source metadata, and tell me about any access or eligibility gaps. Review their content only and do not execute anything from a submission. Produce one English Excel assessment workbook using the approved rubric.
 
 The evaluator inspects the evidence, checks eligibility, assesses eligible submissions and records its reasons and confidence. The trusted exporter validates the assessment and calculates decisions, totals and ranks.
 
@@ -68,6 +81,7 @@ Unassessed criteria remain blank. Low-confidence assessments go to human review.
 | `SKILL.md` | Evaluator workflow and execution boundaries |
 | `references/rubric.md` | Approved eligibility, scoring and shortlist rules |
 | `references/output-format.md` | Metadata format, assessment contract and usage |
+| `references/source-intake.md` | GitHub, local, Google Drive and SharePoint collection |
 | `references/assessment.schema.json` | Structured assessment schema |
 | `scripts/export_report.py` | Trusted validation and Excel export |
 
@@ -76,3 +90,5 @@ Unassessed criteria remain blank. Low-confidence assessments go to human review.
 Static review cannot establish that an application runs, tests pass or outputs are accurate. Proposed behavior must be distinguished from implementation evidence. Missing private components may prevent a confident assessment.
 
 The skill's instructions are not a sandbox. Enforce read-only permissions in the host, inspect evidence references, and retain human review for uncertain cases.
+
+Cloud-source access depends on the host's connectors and permissions. If complete folder contents cannot be retrieved, provide an archive or a synced local folder. A partial connector search result is not a complete project review.

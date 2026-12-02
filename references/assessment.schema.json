@@ -3,7 +3,7 @@
   "additionalProperties": false,
   "properties": {
     "rubric_version": {
-      "const": "2026-12-02-e1-e2"
+      "const": "2026-12-02-e2-github-only"
     },
     "submissions": {
       "type": "array",
@@ -84,7 +84,8 @@
                     "enum": [
                       "pass",
                       "fail",
-                      "unresolved"
+                      "unresolved",
+                      "not_applicable"
                     ]
                   },
                   "reason": {
